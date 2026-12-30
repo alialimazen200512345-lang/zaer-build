@@ -1,0 +1,100 @@
+# يبني تطبيق «زائر» للأندرويد من مشروع amin (الخاص) وينشره هنا كـ Release
+# رابط التنزيل الثابت: https://github.com/alialimazen200512345-lang/zaer-build/releases/latest/download/zaer.apk
+name: بناء تطبيق زائر
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'ملاحظة تطلع للناس برسالة التحديث (اختياري)'
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zaer-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: التأكد من الأسرار
+        env:
+          T: ${{ secrets.AMIN_TOKEN }}
+          KS: ${{ secrets.ZAER_KEYSTORE_B64 }}
+          PW: ${{ secrets.ZAER_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$T" ]  || { echo "::error::ناقص السر AMIN_TOKEN (مفتاح قراءة مشروع amin)"; exit 1; }
+          [ -n "$KS" ] || { echo "::error::ناقص السر ZAER_KEYSTORE_B64"; exit 1; }
+          [ -n "$PW" ] || { echo "::error::ناقص السر ZAER_KEYSTORE_PASSWORD"; exit 1; }
+
+      - name: جلب كود amin
+        uses: actions/checkout@v4
+        with:
+          repository: alialimazen200512345-lang/amin
+          token: ${{ secrets.AMIN_TOKEN }}
+          path: amin
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: بناء واجهة زائر
+        working-directory: amin
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx esbuild src/client/zy/app.ts --bundle --minify --outfile=public/zy.js --target=es2019
+          npx esbuild src/client/zy/scan.ts --bundle --minify --outfile=public/zy-scan.js --target=es2019
+          npx esbuild src/client/zy/dome3d.ts --bundle --minify --outfile=public/zy-3d.js --target=es2020
+
+      - name: تجهيز مشروع الأندرويد
+        working-directory: amin/zaer-app
+        env:
+          ZAER_FETCH_AUDIO: '1'
+          ZAER_BUILD: ${{ github.run_number }}
+        run: |
+          npm ci --no-audit --no-fund
+          node prepare.mjs
+          npx cap sync android
+
+      - name: بناء APK
+        working-directory: amin/zaer-app/android
+        env:
+          ZAER_VERSION_CODE: ${{ github.run_number }}
+          ZAER_VERSION_NAME: 1.0.${{ github.run_number }}
+          ZAER_KEYSTORE_PASSWORD: ${{ secrets.ZAER_KEYSTORE_PASSWORD }}
+        run: |
+          echo "${{ secrets.ZAER_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/zaer.p12"
+          export ZAER_KEYSTORE="$RUNNER_TEMP/zaer.p12"
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: تجهيز الملفات
+        env:
+          NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          mkdir -p out
+          cp "$(ls amin/zaer-app/android/app/build/outputs/apk/release/*.apk | head -1)" out/zaer.apk
+          node -e "require('fs').writeFileSync('out/zaer-version.json', JSON.stringify({code:${{ github.run_number }}, name:'1.0.${{ github.run_number }}', notes: process.env.NOTES||'', at:new Date().toISOString(), size:require('fs').statSync('out/zaer.apk').size}))"
+          ls -la out
+
+      - name: نشر النسخة
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: زائر 1.0.${{ github.run_number }}
+          body: ${{ github.event.inputs.notes || 'نسخة جديدة من تطبيق زائر' }}
+          make_latest: true
+          files: |
+            out/zaer.apk
+            out/zaer-version.json
